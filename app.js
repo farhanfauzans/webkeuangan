@@ -10,9 +10,9 @@ const defaultCategories = [
 const defaultIncomeCategories = ["Pemasukan", "Bonus", "Freelance"];
 let cats = [...defaultCategories];
 const base = {
-  income: 8000000,
-  budget: 5000000,
-  dailyBudget: 150000,
+  income: 0,
+  budget: 0,
+  dailyBudget: 0,
   transactions: [
     {
       id: "a",
@@ -21,6 +21,7 @@ const base = {
       amount: 8000000,
       date: "2026-10-01",
       income: true,
+      monthlyIncome: true,
     },
     {
       id: "b",
@@ -44,20 +45,47 @@ const base = {
       date: "2026-10-08",
     },
   ],
-    goals: [{ id: "g1", name: "Dana darurat", target: 12000000, saved: 4500000 }],
-    categoryBudgets: { "Makanan & Minuman": 1500000, Transportasi: 500000 },
-    recurring: [],
-    categories: [...defaultCategories],
-    profile: { name: "Farhan", currency: "IDR", onboarded: false },
-  };
+  goals: [{ id: "g1", name: "Dana darurat", target: 12000000, saved: 4500000 }],
+  categoryBudgets: {},
+  monthSettings: {
+    "2026-10": {
+      income: 8000000,
+      budget: 5000000,
+      baseBudget: 5000000,
+      dailyBudget: 150000,
+      categoryBudgets: { "Makanan & Minuman": 1500000, Transportasi: 500000 },
+      autoBudget: false,
+      rolloverBudget: false,
+      rolloverAdded: false,
+    },
+  },
+  recurring: [],
+  categories: [...defaultCategories],
+  profile: { name: "Farhan", currency: "IDR", onboarded: false },
+};
+function isoDateLocal(value = new Date()) {
+  const d = value instanceof Date ? value : new Date(value);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+function currentMonthKey() {
+  return isoDateLocal().slice(0, 7);
+}
+function previousMonthKey(month) {
+  const d = new Date(`${month}-01T00:00:00`);
+  d.setMonth(d.getMonth() - 1);
+  return isoDateLocal(d).slice(0, 7);
+}
 let data = JSON.parse(localStorage.getItem("ruangDanaPro")) || structuredClone(base);
 let supabaseClient = null;
 let currentUser = null;
 let authMode = "login";
 let chartVisibility = { income: true, expense: true };
 let chartPeriodMode = "month";
-let chartCustomMonthValue = new Date().toISOString().slice(0, 7);
-let selectedMonth = new Date().toISOString().slice(0, 7);
+let chartCustomMonthValue = currentMonthKey();
+let selectedMonth = currentMonthKey();
 let reportMonth = selectedMonth;
 let calendarMonth = selectedMonth;
 let activeQuickFilter = "all";
@@ -77,7 +105,43 @@ function normalizeData() {
   data.categories = legacyCategories.map((category) => typeof category === "string" ? { name: category, type: defaultIncomeCategories.includes(category) ? "income" : "expense", icon: category === "Pemasukan" ? "↓" : "•", color: "#1f9288" } : category)
     .filter((category, index, list) => category?.name && list.findIndex((item) => item.name.toLowerCase() === category.name.toLowerCase()) === index);
   data.transactions.forEach((transaction) => { if (transaction.note === undefined) transaction.note = ""; });
+  if (!data.transactions.some((x) => x.monthlyIncome)) {
+    const monthlyTransaction = data.transactions.find((x) => x.name === "Gaji bulanan" && x.income);
+    if (monthlyTransaction) monthlyTransaction.monthlyIncome = true;
+  }
   data.monthSettings ||= {};
+  // Migrasi satu kali pengaturan legacy tingkat atas ke bulan asalnya agar bulan baru tidak mewarisi angka demo/lama.
+  const hasLegacyTopLevel =
+    Number(data.income) > 0 ||
+    Number(data.budget) > 0 ||
+    Number(data.dailyBudget) > 0 ||
+    Object.keys(data.categoryBudgets || {}).length > 0;
+  if (!Object.keys(data.monthSettings).length && hasLegacyTopLevel) {
+    const monthlyTx = data.transactions.find((t) => t.monthlyIncome && t.date);
+    const txMonths = data.transactions.map((t) => t.date?.slice(0, 7)).filter(Boolean).sort();
+    const targetLegacyMonth = monthlyTx?.date?.slice(0, 7) || txMonths[0] || currentMonthKey();
+    const hasOwnIncomeTx = data.transactions.some((t) => t.income && !t.monthlyIncome);
+    const migratedIncome = monthlyTx || !hasOwnIncomeTx ? Number(data.income) || 0 : 0;
+    data.monthSettings[targetLegacyMonth] = {
+      income: migratedIncome,
+      budget: Number(data.budget) || 0,
+      baseBudget: Number(data.budget) || 0,
+      dailyBudget: Number(data.dailyBudget) || 0,
+      categoryBudgets: structuredClone(data.categoryBudgets || {}),
+      autoBudget: false,
+      rolloverBudget: false,
+      rolloverAdded: false,
+    };
+    data.income = 0;
+    data.budget = 0;
+    data.dailyBudget = 0;
+    data.categoryBudgets = {};
+  }
+  Object.values(data.monthSettings).forEach((settings) => {
+    if (!settings) return;
+    if (typeof settings.baseBudget !== "number") settings.baseBudget = Number(settings.budget) || 0;
+    settings.categoryBudgets ||= {};
+  });
   data.budgetTemplate ||= null;
   data.goals.forEach((goal) => {
     goal.deposits ||= [];
@@ -97,10 +161,46 @@ function normalizeData() {
 }
 const monthLabel = (month) => new Date(`${month}-01T00:00:00`).toLocaleDateString("id-ID", { month: "long", year: "numeric" });
 const monthTransactions = (month = selectedMonth) => data.transactions.filter((transaction) => transaction.date?.slice(0, 7) === month);
+function getMonthIncome(month = selectedMonth) {
+  const settings = data.monthSettings?.[month];
+  const baseIncome = settings ? Number(settings.income) || 0 : 0;
+  const txIncome = sum(monthTransactions(month).filter((transaction) => transaction.income && !transaction.monthlyIncome));
+  return baseIncome + txIncome;
+}
+function getMonthExpense(month = selectedMonth) {
+  return sum(monthTransactions(month).filter((transaction) => !transaction.income));
+}
+function getMonthNet(month = selectedMonth) {
+  return getMonthIncome(month) - getMonthExpense(month);
+}
+function getCarryOverBalance(targetMonth = selectedMonth) {
+  const months = new Set();
+  Object.keys(data.monthSettings || {}).forEach((month) => {
+    if (month && month < targetMonth) months.add(month);
+  });
+  (data.transactions || []).forEach((transaction) => {
+    const month = transaction.date?.slice(0, 7);
+    if (month && month < targetMonth) months.add(month);
+  });
+  let total = 0;
+  months.forEach((month) => {
+    total += getMonthNet(month);
+  });
+  return total;
+}
+function getLatestSettingsBefore(month) {
+  const earlier = Object.keys(data.monthSettings || {}).filter((key) => key && key < month).sort();
+  if (!earlier.length) return null;
+  const key = earlier[earlier.length - 1];
+  return { key, settings: data.monthSettings[key] };
+}
 function ensureAutomaticMonthBudget(month = selectedMonth) {
   if (data.monthSettings[month]) return;
+  if (month > currentMonthKey()) return;
   const prevKey = previousMonthKey(month);
-  const prevSettings = data.monthSettings[prevKey];
+  const directPrev = data.monthSettings[prevKey];
+  const latestPrev = directPrev ? { key: prevKey, settings: directPrev } : getLatestSettingsBefore(month);
+  const prevSettings = latestPrev?.settings || null;
   const template = data.budgetTemplate;
   const source = prevSettings?.autoBudget
     ? prevSettings
@@ -109,14 +209,17 @@ function ensureAutomaticMonthBudget(month = selectedMonth) {
       : null;
   if (!source) return;
   const newSettings = structuredClone(source);
+  const baseBudget = typeof source.baseBudget === "number" ? source.baseBudget : Number(source.budget) || 0;
+  newSettings.baseBudget = baseBudget;
+  newSettings.budget = baseBudget;
   newSettings.rolloverAdded = false;
-  if (newSettings.rolloverBudget && prevSettings && !newSettings.rolloverAdded) {
-    const prevUsed = sum(monthTransactions(prevKey).filter((x) => !x.income));
+  if (newSettings.rolloverBudget && prevSettings && latestPrev && !newSettings.rolloverAdded) {
+    const prevUsed = getMonthExpense(latestPrev.key);
     const prevRemaining = Math.max(0, (prevSettings.budget || 0) - prevUsed);
     if (prevRemaining > 0) {
-      newSettings.budget = (newSettings.budget || 0) + prevRemaining;
+      newSettings.budget = baseBudget + prevRemaining;
       newSettings.rolloverAdded = true;
-      toast(`Rollover sisa ${money(prevRemaining)} ditambahkan ke anggaran ${monthLabel(month)}.`);
+      toast(`Rollover sisa anggaran ${money(prevRemaining)} ditambahkan ke ${monthLabel(month)}.`);
     }
   }
   data.monthSettings[month] = newSettings;
@@ -128,31 +231,31 @@ function ensureAutomaticMonthBudget(month = selectedMonth) {
     });
   }
 }
-const defaultMonthSettings = () => ({ income: data.income || 0, budget: data.budget || 0, dailyBudget: data.dailyBudget || 0, categoryBudgets: structuredClone(data.categoryBudgets || {}), autoBudget: false, rolloverBudget: false, rolloverAdded: false });
+const defaultMonthSettings = () => ({ income: 0, budget: 0, baseBudget: 0, dailyBudget: 0, categoryBudgets: {}, autoBudget: false, rolloverBudget: false, rolloverAdded: false });
 const getMonthSettings = (month = selectedMonth) => data.monthSettings[month] || defaultMonthSettings();
 const daysInMonth = (month = selectedMonth) => new Date(+month.slice(0, 4), +month.slice(5, 7), 0).getDate();
-const daysRemaining = (month = selectedMonth) => month === new Date().toISOString().slice(0, 7) ? Math.max(1, daysInMonth(month) - new Date().getDate() + 1) : daysInMonth(month);
+const daysRemaining = (month = selectedMonth) => month === currentMonthKey() ? Math.max(1, daysInMonth(month) - new Date().getDate() + 1) : daysInMonth(month);
 normalizeData();
-// Pendapatan dasar dari pengaturan bulanan tidak dihitung dua kali sebagai transaksi demo gaji.
-if (typeof data.dailyBudget !== "number") data.dailyBudget = 0;
-if (!data.transactions.some((x) => x.monthlyIncome)) {
-  const monthlyTransaction = data.transactions.find((x) => x.name === "Gaji bulanan" && x.income);
-  if (monthlyTransaction) monthlyTransaction.monthlyIncome = true;
-}
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)],
-  money = (n) => "Rp" + new Intl.NumberFormat("id-ID").format(n || 0),
+  money = (n) => {
+    const value = Number(n) || 0;
+    return (value < 0 ? "-Rp" : "Rp") + new Intl.NumberFormat("id-ID").format(Math.abs(value));
+  },
   compactMoney = (n) => {
-    if (!n) return "Rp0";
-    if (n >= 1000000) {
-      const val = (n / 1000000).toFixed(1).replace(".0", "").replace(".", ",");
-      return `${val}jt`;
+    const value = Number(n) || 0;
+    if (!value) return "Rp0";
+    const sign = value < 0 ? "-" : "";
+    const abs = Math.abs(value);
+    if (abs >= 1000000) {
+      const val = (abs / 1000000).toFixed(1).replace(".0", "").replace(".", ",");
+      return `${sign}${val}jt`;
     }
-    if (n >= 1000) {
-      const val = (n / 1000).toFixed(0);
-      return `${val}rb`;
+    if (abs >= 1000) {
+      const val = (abs / 1000).toFixed(0);
+      return `${sign}${val}rb`;
     }
-    return "Rp" + n;
+    return `${sign}Rp${abs}`;
   },
   number = (v) => Number(String(v).replace(/\D/g, "")) || 0,
   save = async () => {
@@ -185,7 +288,7 @@ function exp() {
 function inc() {
   return data.transactions.filter((x) => !!x.income);
 }
-const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
+const sum = (a) => a.reduce((s, x) => s + (typeof x === "number" ? x : Number(x?.amount) || 0), 0);
 function toast(t) {
   $("#toast").textContent = t;
   $("#toast").classList.add("show");
@@ -204,13 +307,22 @@ function refreshCategoryInputs() {
 }
 function render() {
   ensureAutomaticMonthBudget(selectedMonth);
-  const settings = getMonthSettings(), transactions = monthTransactions(), expenses = transactions.filter((transaction) => !transaction.income), incomes = transactions.filter((transaction) => transaction.income), used = sum(expenses), totalIncome = settings.income + sum(incomes.filter((transaction) => !transaction.monthlyIncome)), saved = totalIncome - used, bp = settings.budget ? Math.min(100, (used / settings.budget) * 100) : 0, sp = totalIncome ? Math.max(0, Math.min(100, (saved / totalIncome) * 100)) : 0;
-  const previousDate = new Date(`${selectedMonth}-01T00:00:00`);
-  previousDate.setMonth(previousDate.getMonth() - 1);
-  const previousMonthKey = previousDate.toISOString().slice(0, 7);
-  const previousUsed = sum(monthTransactions(previousMonthKey).filter((transaction) => !transaction.income));
+  const settings = getMonthSettings();
+  const transactions = monthTransactions();
+  const expenses = transactions.filter((transaction) => !transaction.income);
+  const used = sum(expenses);
+  const totalIncome = getMonthIncome(selectedMonth);
+  const carryOver = getCarryOverBalance(selectedMonth);
+  const monthNet = totalIncome - used;
+  const totalBalance = carryOver + monthNet;
+  const availableFunds = Math.max(0, carryOver) + totalIncome;
+  const bp = settings.budget ? Math.min(100, (used / settings.budget) * 100) : 0;
+  const balancePct = availableFunds ? Math.max(0, Math.min(100, (totalBalance / availableFunds) * 100)) : 0;
+  const monthlySavingPct = totalIncome ? Math.max(0, Math.min(100, (monthNet / totalIncome) * 100)) : 0;
+  const prevMonthKey = previousMonthKey(selectedMonth);
+  const previousUsed = getMonthExpense(prevMonthKey);
   const change = previousUsed ? Math.round(((used - previousUsed) / previousUsed) * 100) : 0;
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = isoDateLocal();
   const isCurrentMonth = selectedMonth === todayKey.slice(0, 7);
   const daysLeft = daysRemaining(selectedMonth);
   const remainingBudget = Math.max(0, settings.budget - used);
@@ -228,11 +340,16 @@ function render() {
   if ($("#dashboard").classList.contains("active-page")) {
     $("#pageTitle").textContent = `Selamat datang, ${profileName} 👋`;
   }
-  $("#balance").textContent = money(saved);
-  if ($("#balancePeriod")) $("#balancePeriod").textContent = `Periode ${monthLabel(selectedMonth)} (pemasukan - pengeluaran)`;
+  $("#balance").textContent = money(totalBalance);
+  if ($("#balancePeriod")) {
+    $("#balancePeriod").textContent = carryOver !== 0
+      ? `Termasuk sisa sebelumnya ${money(carryOver)} · Arus kas ${monthLabel(selectedMonth)}: ${monthNet >= 0 ? "+" : ""}${money(monthNet)}`
+      : `Periode ${monthLabel(selectedMonth)} (pemasukan - pengeluaran)`;
+  }
+  if ($("#carryOverTotal")) $("#carryOverTotal").textContent = money(carryOver);
   $("#incomeTotal").textContent = money(totalIncome);
   $("#expenseTotal").textContent = money(used);
-  $("#savingsRate").textContent = `${Math.round(sp)}% tersisa`;
+  $("#savingsRate").textContent = `${Math.round(balancePct)}% tersisa`;
 
   // Safe daily spend card
   if ($("#safeDailySpend")) {
@@ -271,14 +388,21 @@ function render() {
   // Monthly budget card
   $("#budgetLimit").textContent = money(settings.budget);
   $("#budgetRemaining").textContent = `Sisa ${money(remainingBudget)} yang bisa dipakai`;
-  $("#savingTotal").textContent = money(saved);
+  $("#savingTotal").textContent = money(monthNet);
+  if ($("#savingHint")) {
+    $("#savingHint").textContent = totalIncome
+      ? `Dari pemasukan ${monthLabel(selectedMonth)}`
+      : carryOver > 0
+      ? "Belum ada pemasukan baru bulan ini"
+      : "Dari pemasukan bulan ini";
+  }
   $("#budgetProgressText").textContent = settings.budget
     ? `${money(used)} terpakai · ${daysLeft} hari tersisa`
     : "Belum ada anggaran";
   $("#budgetPct").textContent = Math.round(bp) + "%";
-  $("#savingPct").textContent = Math.round(sp) + "%";
+  $("#savingPct").textContent = Math.round(monthlySavingPct) + "%";
   $("#budgetBar").style.width = bp + "%";
-  $("#savingBar").style.width = sp + "%";
+  $("#savingBar").style.width = monthlySavingPct + "%";
 
   // Daily budget card
   $("#dailyBudgetLimit").textContent = money(settings.dailyBudget);
@@ -436,25 +560,16 @@ function renderTx() {
       .map(txHTML)
       .join("") || '<p class="subtitle">Tidak ada transaksi yang cocok.</p>';
 }
-function isoDateLocal(value = new Date()) {
-  const d = value instanceof Date ? value : new Date(value);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-function previousMonthKey(month) {
-  const d = new Date(`${month}-01T00:00:00`);
-  d.setMonth(d.getMonth() - 1);
-  return isoDateLocal(d).slice(0, 7);
-}
 function reportMonthData(month) {
   const transactions = monthTransactions(month);
-  const income = sum(transactions.filter((x) => x.income));
-  const expense = sum(transactions.filter((x) => !x.income));
+  const income = getMonthIncome(month);
+  const expense = getMonthExpense(month);
+  const carryOver = getCarryOverBalance(month);
+  const net = income - expense;
+  const endingBalance = carryOver + net;
   const categories = {};
   transactions.filter((x) => !x.income).forEach((x) => { categories[x.category] = (categories[x.category] || 0) + x.amount; });
-  return { transactions, income, expense, net: income - expense, categories };
+  return { transactions, income, expense, net, carryOver, endingBalance, categories };
 }
 function percentageChange(current, previous) {
   if (!previous) return current ? 100 : 0;
@@ -472,6 +587,13 @@ function renderReport() {
   $("#rptExpense").textContent = money(current.expense);
   $("#rptNet").textContent = `${current.net >= 0 ? "+" : ""}${money(current.net)}`;
   $("#rptNet").className = current.net >= 0 ? "positive-amount" : "negative";
+  if ($("#rptEndingBalance")) {
+    $("#rptEndingBalance").textContent = money(current.endingBalance);
+    $("#rptEndingBalance").className = current.endingBalance >= 0 ? "positive-amount" : "negative";
+    $("#rptCarryOverHint").textContent = current.carryOver !== 0
+      ? `Termasuk sisa sebelumnya ${money(current.carryOver)}`
+      : "Belum ada saldo bawaan sebelumnya";
+  }
   $("#rptSavingsRatio").textContent = `${savingsRatio}%`;
   $("#rptSavingsRatio").className = ratioState;
   $("#rptSavingsHint").textContent = savingsRatio >= 20 ? "Bagus, tabungan di atas 20% pemasukan." : savingsRatio >= 0 ? "Coba tingkatkan porsi uang yang disisihkan." : "Pengeluaran melebihi pemasukan periode ini.";
@@ -597,7 +719,7 @@ function goalAnalysis(goal) {
   return { remaining, deposits, avgMonthly, monthlyRate, monthsLeft, requiredMonthly, estimatedMonths, estimatedDate, unrealistic };
 }
 function processAutomaticGoalDeposits() {
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  const currentMonth = currentMonthKey();
   let changed = false;
   data.goals.forEach((goal) => {
     const amount = Number(goal.autoDeposit) || 0;
@@ -639,14 +761,12 @@ function getChartDates() {
     for (let i = 6; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      dates.push(d.toISOString().slice(0, 10));
+      dates.push(isoDateLocal(d));
     }
   } else {
     let targetMonth = selectedMonth;
     if (chartPeriodMode === "prevMonth") {
-      const d = new Date(`${selectedMonth}-01T00:00:00`);
-      d.setMonth(d.getMonth() - 1);
-      targetMonth = d.toISOString().slice(0, 7);
+      targetMonth = previousMonthKey(selectedMonth);
     } else if (chartPeriodMode === "customMonth") {
       targetMonth = chartCustomMonthValue || selectedMonth;
     }
@@ -927,14 +1047,14 @@ $("#openExpense").onclick = () => {
   refreshCategoryInputs();
   f.type.value = "expense";
   refreshCategoryInputs();
-  f.date.value = new Date().toISOString().slice(0, 10);
+  f.date.value = isoDateLocal();
   $("#expenseTitle").textContent = "Catat transaksi";
   modal("expenseModal");
 };
 $("#openBudget").onclick = $("#openBudget2").onclick = () => {
   let f = $("#budgetForm"), settings = getMonthSettings();
-  f.income.value = money(settings.income);
-  f.budget.value = money(settings.budget);
+  f.income.value = settings.income ? money(settings.income) : "";
+  f.budget.value = settings.budget ? money(settings.budget) : "";
   f.dailyBudget.value = settings.dailyBudget ? money(settings.dailyBudget) : "";
   f.autoBudget.checked = Boolean(settings.autoBudget);
   f.rolloverBudget.checked = Boolean(settings.rolloverBudget);
@@ -943,12 +1063,15 @@ $("#openBudget").onclick = $("#openBudget2").onclick = () => {
 $("#openGoal").onclick = () => modal("goalModal");
 $("#copyPreviousBudget").onclick = () => {
   const previousKey = previousMonthKey(selectedMonth);
-  const previous = data.monthSettings[previousKey] || getMonthSettings(previousKey);
+  const directPrevious = data.monthSettings[previousKey];
+  const fallbackPrevious = directPrevious ? { key: previousKey, settings: directPrevious } : getLatestSettingsBefore(selectedMonth);
+  const previous = fallbackPrevious?.settings;
   if (!previous?.budget && !previous?.income) return toast("Belum ada anggaran di bulan sebelumnya untuk disalin.");
-  if (!confirm(`Salin anggaran ${monthLabel(previousKey)} ke ${monthLabel(selectedMonth)}?`)) return;
-  data.monthSettings[selectedMonth] = { ...structuredClone(previous), categoryBudgets: structuredClone(previous.categoryBudgets || {}), rolloverAdded: false };
+  if (!confirm(`Salin anggaran ${monthLabel(fallbackPrevious.key)} ke ${monthLabel(selectedMonth)}?`)) return;
+  const baseBudget = typeof previous.baseBudget === "number" ? previous.baseBudget : Number(previous.budget) || 0;
+  data.monthSettings[selectedMonth] = { ...structuredClone(previous), budget: baseBudget, baseBudget, categoryBudgets: structuredClone(previous.categoryBudgets || {}), rolloverAdded: false };
   save();
-  toast("Anggaran bulan lalu berhasil disalin");
+  toast("Anggaran bulan sebelumnya berhasil disalin");
 };
 $("#saveBudgetTemplate").onclick = () => {
   const name = prompt("Nama template anggaran:", data.budgetTemplate?.name || "Anggaran utama");
@@ -1011,10 +1134,12 @@ function completeTransactionSave(transaction, old, id) {
 }
 $("#budgetForm").onsubmit = (e) => {
   e.preventDefault();
+  const budgetValue = number(e.target.budget.value);
   data.monthSettings[selectedMonth] = {
     ...getMonthSettings(),
     income: number(e.target.income.value),
-    budget: number(e.target.budget.value),
+    budget: budgetValue,
+    baseBudget: budgetValue,
     dailyBudget: number(e.target.dailyBudget.value),
     autoBudget: e.target.autoBudget.checked,
     rolloverBudget: e.target.rolloverBudget.checked,
@@ -1112,7 +1237,7 @@ document.body.onclick = (e) => {
   }
   if ((id = e.target.dataset.duplicate)) {
     const source = data.transactions.find((transaction) => transaction.id === id);
-    if (source) { const copy = { ...source, id: crypto.randomUUID(), date: new Date().toISOString().slice(0, 10) }; data.transactions.push(copy); save(); toast("Transaksi berhasil diduplikat"); }
+    if (source) { const copy = { ...source, id: crypto.randomUUID(), date: isoDateLocal() }; data.transactions.push(copy); save(); toast("Transaksi berhasil diduplikat"); }
     return;
   }
   id = e.target.dataset.edit;
@@ -1175,7 +1300,7 @@ $("#transactionMonth").value = selectedMonth;
 if ($("#reportMonth")) $("#reportMonth").value = reportMonth;
 if ($("#chartCustomMonth")) $("#chartCustomMonth").value = chartCustomMonthValue;
 $("#dashboardMonth").onchange = (event) => {
-  selectedMonth = event.target.value || new Date().toISOString().slice(0, 7);
+  selectedMonth = event.target.value || currentMonthKey();
   $("#dashboardMonth").value = selectedMonth;
   $("#transactionMonth").value = selectedMonth;
   calendarMonth = selectedMonth;
@@ -1216,7 +1341,7 @@ if ($("#chartPeriod")) {
 }
 if ($("#chartCustomMonth")) {
   $("#chartCustomMonth").onchange = (e) => {
-    chartCustomMonthValue = e.target.value || new Date().toISOString().slice(0, 7);
+    chartCustomMonthValue = e.target.value || currentMonthKey();
     renderChart();
   };
 }
@@ -1366,12 +1491,14 @@ $("#enableReminder").onclick = async () => {
 };
 $("#notificationButton").onclick = () =>
   toast("Pantau batas anggaranmu secara berkala.");
-$("#resetData").onclick = () => {
-  if (confirm("Kembalikan data contoh?")) {
-    data = structuredClone(base);
-    save();
-  }
-};
+if ($("#resetData")) {
+  $("#resetData").onclick = () => {
+    if (confirm("Kembalikan data contoh?")) {
+      data = structuredClone(base);
+      save();
+    }
+  };
+}
 function setSyncStatus(state, detail = "") {
   const labels = { saving: "● Menyimpan perubahan…", synced: "● Tersinkron", error: "● Gagal sinkron", offline: "● Belum tersinkron" };
   $("#syncStatus").textContent = labels[state];

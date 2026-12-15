@@ -73,7 +73,6 @@
             <p>Sisihkan uang tabungan di awal bulan.</p>
           </div>
         </div>
-        <button class="reset-button" id="resetData">↻ Reset data demo</button>
         <div class="sync-status" id="syncStatus" data-state="offline">● Belum tersinkron</div>
         <div class="profile">
           <div class="avatar" id="profileAvatar">RD</div>
@@ -105,23 +104,29 @@
         <div class="balance-card">
           <div class="balance-top">
             <div>
-              <p>SISA UANG BULAN INI</p>
+              <p>TOTAL SISA UANG</p>
               <h2 id="balance">Rp0</h2>
-              <span class="balance-month" id="balancePeriod">Pemasukan dikurangi pengeluaran</span>
+              <span class="balance-month" id="balancePeriod">Akumulasi sisa sebelumnya + pemasukan dikurangi pengeluaran</span>
             </div>
             <span class="wallet-icon">◒</span>
           </div>
           <div class="balance-stats">
             <div>
+              <span class="round carryover">↺</span>
+              <div>
+                <small>Saldo sebelumnya</small><strong id="carryOverTotal">Rp0</strong>
+              </div>
+            </div>
+            <div>
               <span class="round income">↓</span>
               <div>
-                <small>Pemasukan</small><strong id="incomeTotal">Rp0</strong>
+                <small>Pemasukan bulan ini</small><strong id="incomeTotal">Rp0</strong>
               </div>
             </div>
             <div>
               <span class="round expense">↑</span>
               <div>
-                <small>Pengeluaran</small><strong id="expenseTotal">Rp0</strong>
+                <small>Pengeluaran bulan ini</small><strong id="expenseTotal">Rp0</strong>
               </div>
             </div>
             <span class="savings-rate" id="savingsRate">0% tersisa</span>
@@ -308,21 +313,34 @@
           </div>
         </div>
         <div class="filters panel">
-          <input id="searchTx" placeholder="⌕ Cari nama transaksi..." /><select
-            id="filterCategory"
+          <label class="filter-field filter-search"
+            >Cari transaksi<input id="searchTx" placeholder="⌕ Cari nama transaksi..."
+          /></label>
+          <label class="filter-field"
+            >Kategori<select id="filterCategory">
+              <option value="">Semua kategori</option>
+            </select></label
           >
-            <option value="">Semua kategori</option></select
-          ><select id="filterType">
-            <option value="">Pemasukan & pengeluaran</option>
-            <option value="expense">Pengeluaran</option>
-            <option value="income">Pemasukan</option></select
-          ><label class="date-filter"
-            >Dari<input id="filterFrom" type="date" /></label
-          ><label class="date-filter"
-            >Sampai<input id="filterTo" type="date" /></label
-          ><label class="month-picker">Bulan transaksi<input type="month" id="transactionMonth" /></label
-          ><button class="outline-button" id="clearFilters">Reset filter</button
-          ><button class="outline-button" id="exportCsv">⇩ Ekspor CSV</button>
+          <label class="filter-field"
+            >Jenis<select id="filterType">
+              <option value="">Pemasukan & pengeluaran</option>
+              <option value="expense">Pengeluaran</option>
+              <option value="income">Pemasukan</option>
+            </select></label
+          >
+          <label class="filter-field date-filter"
+            >Dari<input id="filterFrom" type="date"
+          /></label>
+          <label class="filter-field date-filter"
+            >Sampai<input id="filterTo" type="date"
+          /></label>
+          <label class="filter-field month-picker"
+            >Bulan transaksi<input type="month" id="transactionMonth"
+          /></label>
+          <div class="filter-actions">
+            <button type="button" class="outline-button" id="clearFilters">Reset filter</button>
+            <button type="button" class="outline-button" id="exportCsv">⇩ Ekspor CSV</button>
+          </div>
         </div>
         <div class="panel">
           <div id="allTransactions" class="transaction-list full-list"></div>
@@ -350,6 +368,11 @@
           <div class="report-card panel">
             <small>ARUS KAS BERSIH</small>
             <strong id="rptNet">Rp0</strong>
+          </div>
+          <div class="report-card panel">
+            <small>SALDO AKHIR PERIODE</small>
+            <strong id="rptEndingBalance">Rp0</strong>
+            <p id="rptCarryOverHint"></p>
           </div>
           <div class="report-card panel">
             <small>RASIO MENABUNG</small>
@@ -405,12 +428,14 @@
             <h2>Batas per kategori</h2>
             <p>Atur batas agar belanja lebih terkendali.</p>
           </div>
-          <button class="outline-button" id="addCategory">
-            ＋ Tambah kategori
-          </button>
-          <button class="outline-button" id="addCategoryBudget">
-            ＋ Tambah batas kategori
-          </button>
+          <div class="heading-actions">
+            <button class="outline-button" id="addCategory">
+              ＋ Tambah kategori
+            </button>
+            <button class="outline-button" id="addCategoryBudget">
+              ＋ Tambah batas kategori
+            </button>
+          </div>
         </div>
         <div id="categoryBudgets" class="budget-category-grid"></div>
         <div class="section-heading mini-heading"><div><h2>Kelola kategori</h2><p>Ubah nama, ikon, warna, atau hapus kategori.</p></div><button class="outline-button" id="addCategory2">＋ Kategori baru</button></div>
@@ -530,10 +555,12 @@
             name="amount"
             class="currency-input"
             inputmode="numeric"
-            placeholder="Rp1.000.000" /></label><div class="quick-amounts"><button type="button" data-quick-amount="10000">10rb</button><button type="button" data-quick-amount="20000">20rb</button><button type="button" data-quick-amount="50000">50rb</button><button type="button" data-quick-amount="100000">100rb</button></div><label>Catatan <small>(opsional)</small><input name="note" maxlength="160" placeholder="Contoh: untuk rapat kantor" /></label>
-        ><label>Tanggal<input required name="date" type="date" /></label
-        ><label>Foto struk <small>(opsional)</small><input name="receiptFile" type="file" accept="image/*" /></label
-        ><button class="primary-button form-submit">Simpan transaksi</button>
+            placeholder="Rp1.000.000" /></label>
+        <div class="quick-amounts"><button type="button" data-quick-amount="10000">10rb</button><button type="button" data-quick-amount="20000">20rb</button><button type="button" data-quick-amount="50000">50rb</button><button type="button" data-quick-amount="100000">100rb</button></div>
+        <label>Catatan <small>(opsional)</small><input name="note" maxlength="160" placeholder="Contoh: untuk rapat kantor" /></label>
+        <label>Tanggal<input required name="date" type="date" /></label>
+        <label>Foto struk <small>(opsional)</small><input name="receiptFile" type="file" accept="image/*" /></label>
+        <button class="primary-button form-submit">Simpan transaksi</button>
       </form>
     </div>
     <div class="modal-backdrop" id="budgetModal">
@@ -542,8 +569,8 @@
         <p class="eyebrow">PENGATURAN BULANAN</p>
         <h2>Rencanakan keuanganmu</h2>
         <label
-          >Pemasukan bulan ini<input
-            required
+          >Pemasukan bulan ini <small>(opsional)</small
+          ><input
             name="income"
             class="currency-input"
             inputmode="numeric"
@@ -563,9 +590,9 @@
             inputmode="numeric"
             placeholder="Rp150.000" /></label
         ><label class="checkbox-label"><input name="autoBudget" type="checkbox" /> Otomatis terapkan setiap awal bulan baru</label
-        ><label class="checkbox-label"><input name="rolloverBudget" type="checkbox" /> Aktifkan rollover sisa anggaran (sisa bulan lalu menambah batas bulan ini)</label
-        ><p class="form-helper">Otomatis memakai template bila tersedia. Rollover hanya ditambahkan satu kali saat anggaran bulan baru dibuat.</p>
-        ><button class="primary-button form-submit">Simpan pengaturan</button>
+        ><label class="checkbox-label"><input name="rolloverBudget" type="checkbox" /> Aktifkan rollover sisa anggaran (sisa bulan lalu menambah batas bulan ini)</label>
+        <p class="form-helper">Otomatis memakai template bila tersedia. Rollover hanya ditambahkan satu kali saat anggaran bulan baru dibuat.</p>
+        <button class="primary-button form-submit">Simpan pengaturan</button>
       </form>
     </div>
     <div class="modal-backdrop" id="goalModal">
