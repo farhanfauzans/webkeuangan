@@ -78,9 +78,34 @@ function previousMonthKey(month) {
   d.setMonth(d.getMonth() - 1);
   return isoDateLocal(d).slice(0, 7);
 }
-let data = JSON.parse(localStorage.getItem("ruangDanaPro")) || structuredClone(base);
+function createEmptyAccountData(user = null) {
+  const defaultName = user?.email ? user.email.split("@")[0] : "Pengguna";
+  return {
+    income: 0,
+    budget: 0,
+    dailyBudget: 0,
+    transactions: [],
+    goals: [],
+    categoryBudgets: {},
+    monthSettings: {},
+    budgetTemplate: null,
+    recurring: [],
+    categories: [...defaultCategories, ...defaultIncomeCategories],
+    profile: { name: defaultName, currency: "IDR", onboarded: false },
+  };
+}
 let supabaseClient = null;
 let currentUser = null;
+function storageKey() {
+  return currentUser?.id ? `ruangDanaPro:${currentUser.id}` : "ruangDanaPro";
+}
+const hasSupabaseConfig = () => {
+  const config = window.SUPABASE_CONFIG;
+  return Boolean(config && !config.url.includes("PASTE_") && !config.anonKey.includes("PASTE_"));
+};
+let data = hasSupabaseConfig()
+  ? createEmptyAccountData()
+  : JSON.parse(localStorage.getItem("ruangDanaPro")) || structuredClone(base);
 let authMode = "login";
 let chartVisibility = { income: true, expense: true };
 let chartPeriodMode = "month";
@@ -95,9 +120,9 @@ function normalizeData() {
   data.transactions ||= [];
   data.goals ||= [];
   data.recurring ||= [];
-  data.profile ||= { name: "Farhan", currency: "IDR", onboarded: false };
+  data.profile ||= { name: "", currency: "IDR", onboarded: false };
   if (!data.profile.name) {
-    data.profile.name = currentUser?.email ? currentUser.email.split("@")[0] : "Farhan";
+    data.profile.name = currentUser?.email ? currentUser.email.split("@")[0] : "Pengguna";
   }
   data.profile.currency ||= "IDR";
   data.profile.onboarded = Boolean(data.profile.onboarded);
@@ -260,9 +285,10 @@ const $ = (s) => document.querySelector(s),
   number = (v) => Number(String(v).replace(/\D/g, "")) || 0,
   save = async () => {
     normalizeData();
-    localStorage.setItem("ruangDanaPro", JSON.stringify(data));
+    localStorage.setItem(storageKey(), JSON.stringify(data));
     render();
     if (supabaseClient && currentUser) {
+      setSyncStatus("saving", "Menyimpan perubahan ke cloud…");
       const { error } = await supabaseClient.from("user_data").upsert({
         user_id: currentUser.id,
         data,
@@ -331,7 +357,7 @@ function render() {
   const dailyPct = settings.dailyBudget ? Math.min(100, (todayUsed / settings.dailyBudget) * 100) : 0;
 
   $("#summaryTitle").textContent = `Ringkasan ${monthLabel(selectedMonth)}`;
-  const profileName = data.profile?.name || (currentUser?.email ? currentUser.email.split("@")[0] : "Farhan");
+  const profileName = data.profile?.name || (currentUser?.email ? currentUser.email.split("@")[0] : "Pengguna");
   if ($("#profileName")) $("#profileName").textContent = profileName;
   if ($("#profileAvatar")) $("#profileAvatar").textContent = profileName.slice(0, 2).toUpperCase();
   if ($("#settingProfileName") && document.activeElement !== $("#settingProfileName")) {
@@ -1005,7 +1031,7 @@ function go(p) {
   $$(".nav-link").forEach((x) =>
     x.classList.toggle("active", x.dataset.page === p),
   );
-  const profileName = data.profile?.name || (currentUser?.email ? currentUser.email.split("@")[0] : "Farhan");
+  const profileName = data.profile?.name || (currentUser?.email ? currentUser.email.split("@")[0] : "Pengguna");
   $("#pageTitle").textContent = {
     dashboard: `Selamat datang, ${profileName} 👋`,
     transaksi: "Transaksi keuangan",
@@ -1505,15 +1531,26 @@ function setSyncStatus(state, detail = "") {
   $("#syncStatus").dataset.state = state;
   if (detail) $("#cloudStatusDetail").textContent = detail;
 }
+function getCurrentWalletBalance(targetMonth = currentMonthKey()) {
+  return getCarryOverBalance(targetMonth) + getMonthNet(targetMonth);
+}
 async function loadCloudData() {
   setSyncStatus("saving", "Memuat data dari cloud…");
   const { data: row, error } = await supabaseClient.from("user_data").select("data").eq("user_id", currentUser.id).maybeSingle();
   if (error) { setSyncStatus("error", "Data cloud gagal dimuat."); return toast("Gagal memuat data cloud."); }
-  if (row?.data && Object.keys(row.data).length) data = row.data;
-  else await save();
-  normalizeData();
-  setSyncStatus("synced", "Data cloud berhasil dimuat.");
-  localStorage.setItem("ruangDanaPro", JSON.stringify(data));
+  if (row?.data && Object.keys(row.data).length) {
+    data = row.data;
+    normalizeData();
+    localStorage.setItem(storageKey(), JSON.stringify(data));
+    setSyncStatus("synced", "Data cloud berhasil dimuat.");
+  } else {
+    // Akun baru: selalu mulai dari data kosong bersih milik pengguna ini, bukan data akun sebelumnya / demo.
+    data = createEmptyAccountData(currentUser);
+    normalizeData();
+    await save();
+  }
+  generateRecurringTransactions();
+  processAutomaticGoalDeposits();
   refreshCategoryInputs();
   renderCategoryManager();
   render();
@@ -1522,8 +1559,17 @@ async function loadCloudData() {
 function setAuthMessage(message = "") { $("#authMessage").textContent = message; }
 function setAuthenticated(user) {
   currentUser = user;
+  let cachedData = null;
+  try {
+    const cached = localStorage.getItem(storageKey());
+    if (cached) cachedData = JSON.parse(cached);
+  } catch {
+    cachedData = null;
+  }
+  data = cachedData || createEmptyAccountData(user);
+  normalizeData();
   $("#authScreen").classList.add("hidden");
-  const profileName = data.profile?.name || user.email?.split("@")[0] || "RuangDana";
+  const profileName = data.profile?.name || user.email?.split("@")[0] || "Pengguna";
   $("#profileEmail").textContent = user.email || "Akun terhubung";
   $("#profileName").textContent = profileName;
   $("#profileAvatar").textContent = profileName.slice(0, 2).toUpperCase();
@@ -1538,7 +1584,17 @@ async function initAuth() {
   supabaseClient = window.supabase.createClient(config.url, config.anonKey);
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (session?.user) setAuthenticated(session.user);
-  supabaseClient.auth.onAuthStateChange((_event, sessionState) => { if (sessionState?.user && !currentUser) setAuthenticated(sessionState.user); });
+  supabaseClient.auth.onAuthStateChange((event, sessionState) => {
+    if (event === "SIGNED_OUT") {
+      currentUser = null;
+      data = createEmptyAccountData();
+      $("#authScreen").classList.remove("hidden");
+      return;
+    }
+    if (sessionState?.user && sessionState.user.id !== currentUser?.id) {
+      setAuthenticated(sessionState.user);
+    }
+  });
 }
 $("#authSwitch").onclick = () => {
   authMode = authMode === "login" ? "signup" : "login";
@@ -1569,7 +1625,14 @@ if ($("#authForgot")) {
   };
 }
 $("#syncNow").onclick = () => currentUser ? save().then(() => toast("Sinkronisasi selesai")) : toast("Silakan masuk terlebih dahulu");
-$("#logoutButton").onclick = async () => { if (supabaseClient) await supabaseClient.auth.signOut(); location.reload(); };
+$("#logoutButton").onclick = async () => {
+  localStorage.removeItem(storageKey());
+  localStorage.removeItem("ruangDanaPro");
+  currentUser = null;
+  data = createEmptyAccountData();
+  if (supabaseClient) await supabaseClient.auth.signOut();
+  location.reload();
+};
 $("#resetPassword").onclick = async () => { if (!supabaseClient || !currentUser?.email) return toast("Email akun belum tersedia"); const { error } = await supabaseClient.auth.resetPasswordForEmail(currentUser.email, { redirectTo: location.href }); toast(error ? "Gagal mengirim link reset" : "Link reset password dikirim ke emailmu"); };
 $("#changePassword").onclick = async () => { const password = prompt("Masukkan kata sandi baru (minimal 6 karakter):"); if (!password || password.length < 6 || !supabaseClient) return toast("Kata sandi minimal 6 karakter"); const { error } = await supabaseClient.auth.updateUser({ password }); toast(error ? "Gagal mengubah kata sandi" : "Kata sandi berhasil diubah"); };
 $("#authForm").onsubmit = async (e) => {
@@ -1700,6 +1763,67 @@ function checkInitialOnboarding() {
   }
 }
 
+// Reset Saldo Dompet ke Rp0
+if ($("#openResetWallet")) {
+  $("#openResetWallet").onclick = () => {
+    const balanceNow = getCurrentWalletBalance();
+    if ($("#resetWalletCurrentBalance")) {
+      $("#resetWalletCurrentBalance").textContent = money(balanceNow);
+    }
+    const form = $("#resetWalletForm");
+    if (form) {
+      form.reset();
+      const defaultRadio = form.querySelector('input[name="resetMode"][value="adjust"]');
+      if (defaultRadio) defaultRadio.checked = true;
+    }
+    modal("resetWalletModal");
+  };
+}
+if ($("#resetWalletForm")) {
+  $("#resetWalletForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const mode = form.querySelector('input[name="resetMode"]:checked')?.value || "adjust";
+    const resetGoals = Boolean(form.resetGoalsSaved?.checked);
+    const balanceNow = getCurrentWalletBalance();
+
+    if (mode === "adjust") {
+      if (balanceNow === 0 && !resetGoals) {
+        close("resetWalletModal");
+        return toast("Saldo dompet saat ini sudah Rp0.");
+      }
+      if (balanceNow !== 0) {
+        data.transactions.push({
+          id: crypto.randomUUID(),
+          name: "Reset saldo dompet",
+          category: balanceNow > 0 ? "Lainnya" : "Pemasukan",
+          amount: Math.abs(balanceNow),
+          date: isoDateLocal(),
+          income: balanceNow < 0,
+          note: "Penyesuaian reset saldo dompet ke Rp0",
+        });
+      }
+    } else {
+      data.transactions = [];
+      data.income = 0;
+      Object.values(data.monthSettings || {}).forEach((settings) => {
+        if (settings) settings.income = 0;
+      });
+    }
+
+    if (resetGoals) {
+      data.goals.forEach((goal) => {
+        goal.saved = 0;
+        goal.deposits = [];
+      });
+    }
+
+    close("resetWalletModal");
+    await save();
+    toast("Saldo dompet berhasil direset ke Rp0");
+  };
+}
+
 // Penghapusan Akun & Data Permanen
 if ($("#openDeleteAccount")) {
   $("#openDeleteAccount").onclick = () => {
@@ -1728,9 +1852,11 @@ if ($("#deleteAccountForm")) {
         if (error) console.error("Error deleting cloud row:", error);
         await supabaseClient.auth.signOut();
       }
+      localStorage.removeItem(storageKey());
       localStorage.removeItem("ruangDanaPro");
       localStorage.removeItem("ruangDanaTheme");
-      data = structuredClone(base);
+      currentUser = null;
+      data = createEmptyAccountData();
       close("deleteAccountModal");
       alert("Akun dan seluruh data keuangan Anda berhasil dihapus secara permanen.");
       location.reload();
@@ -1741,8 +1867,10 @@ if ($("#deleteAccountForm")) {
     }
   };
 }
-generateRecurringTransactions();
-processAutomaticGoalDeposits();
+if (!hasSupabaseConfig()) {
+  generateRecurringTransactions();
+  processAutomaticGoalDeposits();
+}
 initAuth();
 refreshCategoryInputs();
 renderCategoryManager();

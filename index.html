@@ -520,6 +520,13 @@
               Kelola transaksi berulang
             </button>
           </article>
+          <article class="panel setting-card reset-wallet-card">
+            <h3>🧹 Reset Saldo Dompet</h3>
+            <p>Atur ulang semua uang di dompet menjadi Rp0 tanpa menghapus akun atau pengaturanmu.</p>
+            <button class="outline-button" id="openResetWallet">
+              Reset saldo dompet
+            </button>
+          </article>
           <article class="panel setting-card danger-zone-card">
             <h3 class="danger-title">⚠ Hapus Akun & Data</h3>
             <p>Hapus seluruh catatan keuangan dari cloud dan perangkat ini secara permanen.</p>
@@ -710,6 +717,38 @@
           </div>
         </div>
       </div>
+    </div>
+    <div class="modal-backdrop" id="resetWalletModal" role="dialog" aria-modal="true" aria-labelledby="resetWalletTitle">
+      <form class="modal" id="resetWalletForm">
+        <button type="button" class="close" data-close="resetWalletModal" aria-label="Tutup modal">×</button>
+        <p class="eyebrow">ATUR ULANG SALDO</p>
+        <h2 id="resetWalletTitle">Reset saldo dompet ke Rp0</h2>
+        <div class="reset-wallet-summary">
+          <small>SALDO DOMPET SAAT INI</small>
+          <strong id="resetWalletCurrentBalance">Rp0</strong>
+        </div>
+        <div class="radio-group" role="radiogroup" aria-label="Metode reset saldo">
+          <label class="radio-option">
+            <input type="radio" name="resetMode" value="adjust" checked />
+            <div>
+              <strong>Reset dengan penyesuaian (Disarankan)</strong>
+              <small>Menambahkan catatan penyesuaian hari ini agar saldo tepat Rp0. Riwayat transaksi lama tetap tersimpan.</small>
+            </div>
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="resetMode" value="clear" />
+            <div>
+              <strong>Kosongkan semua transaksi &amp; pemasukan</strong>
+              <small>Menghapus seluruh catatan transaksi dan pemasukan bulanan untuk mulai dari nol. Akun, profil, kategori, dan batas anggaran tetap aman.</small>
+            </div>
+          </label>
+        </div>
+        <label class="checkbox-label">
+          <input type="checkbox" name="resetGoalsSaved" />
+          Sekalian reset saldo di target tabungan ke Rp0
+        </label>
+        <button type="submit" class="primary-button form-submit">Reset saldo dompet sekarang</button>
+      </form>
     </div>
     <div class="modal-backdrop" id="deleteAccountModal" role="dialog" aria-modal="true" aria-labelledby="deleteAccountTitle">
       <form class="modal danger-modal" id="deleteAccountForm">
